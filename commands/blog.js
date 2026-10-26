@@ -181,7 +181,23 @@ async function handleCreate(message) {
       ?? await message.guild.channels.fetch(existing.channel_id).catch(() => null);
 
     if (channel) {
-      return message.reply(`You already have a blog: ${channel}`);
+      if (!member.premiumSince) {
+        return message.reply(`You already have a blog: ${channel}`);
+      }
+
+      try {
+        await channel.lockPermissions();
+        await channel.permissionOverwrites.edit(member.id, {
+          ManageMessages: true
+        });
+        if (channel.topic?.startsWith('Closed')) {
+          await channel.setTopic(`${member.user.username}'s blog`).catch(() => {});
+        }
+        return message.reply(`Reopened your blog: ${channel}`);
+      } catch (err) {
+        console.error('[BLOG REOPEN ERROR]', err);
+        return message.reply('You already have a blog, but I could not reopen it. Make sure the bot can manage that channel.');
+      }
     }
 
     removeUserBlog(member.id);
@@ -407,22 +423,19 @@ async function handleBlock(message, args, block) {
 }
 
 async function handleClose(message) {
-  let targetId = message.author.id;
-  const mentioned = message.mentions.members?.first();
-
-  if (mentioned) {
-    if (!isStaff(message.member)) {
-      return message.reply('Only staff can close someone else\'s blog.');
-    }
-    targetId = mentioned.id;
+  if (!isStaff(message.member)) {
+    return message.reply('Only staff can close a blog.');
   }
 
-  const record = getUserBlog(targetId);
-  if (!record) return message.reply('No linked blog found.');
+  const mentioned = message.mentions.members?.first();
+  const targetId = mentioned?.id || message.author.id;
 
-  const closed = await revokeBlogAccess(message.guild, targetId, 'Boost ended');
+  const record = getUserBlog(targetId) || getBlogsByBooster(targetId)[0];
+  if (!record) return message.reply('No linked blog found. Usage: `.x blog close @user`');
+
+  const closed = await revokeBlogAccess(message.guild, record.booster_id || record.user_id, 'Boost ended');
   if (closed) {
-    return message.reply(`Closed the blog for <@${targetId}> — same as when boosting stops.`);
+    return message.reply(`Closed the blog for <@${record.user_id}> — same as when boosting stops.`);
   }
   return message.reply('Could not close that blog.');
 }
@@ -577,12 +590,12 @@ export default {
       '`.x blog name <name>` — rename your blog channel',
       '`.x blog about <text>` — set the channel description',
       '`.x blog block @user` — hide your blog from someone',
-      '`.x blog unblock @user` — let them see it again',
-      '`.x blog close` — close your blog (same as boost ending)'
+      '`.x blog unblock @user` — let them see it again'
     ];
 
     if (isStaff(message.member)) {
       lines.push(
+        '`.x blog close @user` — close a blog (same as boost ending)',
         '`.x blog assign @user #channel` — link or reassign a channel',
         '`.x blog unassign @user` — unlink without deleting',
         '`.x blog list` — show all linked blogs',
