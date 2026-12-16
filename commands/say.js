@@ -4,10 +4,10 @@ import { isSayBlacklisted } from '../db.js';
 // Add or remove words here (case-insensitive)
 const BANNED_WORDS = [
   'nigger',
-  'nigga',
-  'faggot',
-  'retard',
-  // add more as needed
+  'cracka',
+  'dox',
+  'doxing',
+  'spic'
 ];
 
 function containsBannedWord(text) {
