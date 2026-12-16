@@ -1,6 +1,20 @@
 import { SlashCommandBuilder } from 'discord.js';
 import { isSayBlacklisted } from '../db.js';
 
+// Add or remove words here (case-insensitive)
+const BANNED_WORDS = [
+  'nigger',
+  'nigga',
+  'faggot',
+  'retard',
+  // add more as needed
+];
+
+function containsBannedWord(text) {
+  const lower = text.toLowerCase();
+  return BANNED_WORDS.some(word => lower.includes(word));
+}
+
 export default {
   name: 'say',
   data: new SlashCommandBuilder()
@@ -31,6 +45,14 @@ export default {
 
     if (!text) {
       const reply = 'Usage: `/say <message>` or `.x say <message>`';
+      return isSlash
+        ? source.reply({ content: reply, ephemeral: true })
+        : source.reply(reply);
+    }
+
+    // Bad word filter
+    if (containsBannedWord(text)) {
+      const reply = '❌ Your message contains blocked language.';
       return isSlash
         ? source.reply({ content: reply, ephemeral: true })
         : source.reply(reply);
