@@ -167,6 +167,23 @@ export async function restoreBlogAccess(guild, userId) {
   return channel;
 }
 
+async function openBlogChannel(channel, member) {
+  await channel.lockPermissions();
+  await channel.permissionOverwrites.edit(member.id, {
+    ManageMessages: true
+  });
+  if (!channel.topic || channel.topic.startsWith('Closed')) {
+    await channel.setTopic(`${member.user.username}'s blog`).catch(() => {});
+  }
+}
+
+async function closeBlogChannel(channel, reason = 'Reassigned') {
+  await channel.permissionOverwrites.edit(SERVER_ACCESS_ROLE_ID, {
+    ViewChannel: false
+  });
+  await channel.setTopic(`Closed — ${reason}.`).catch(() => {});
+}
+
 async function handleCreate(message) {
   const member = message.member;
   if (!member) return message.reply('Could not load your member info.');
@@ -186,13 +203,7 @@ async function handleCreate(message) {
       }
 
       try {
-        await channel.lockPermissions();
-        await channel.permissionOverwrites.edit(member.id, {
-          ManageMessages: true
-        });
-        if (channel.topic?.startsWith('Closed')) {
-          await channel.setTopic(`${member.user.username}'s blog`).catch(() => {});
-        }
+        await openBlogChannel(channel, member);
         return message.reply(`Reopened your blog: ${channel}`);
       } catch (err) {
         console.error('[BLOG REOPEN ERROR]', err);
@@ -222,12 +233,7 @@ async function handleCreate(message) {
     });
 
     // Copy the category's permission overwrites onto this channel
-    await channel.lockPermissions();
-
-    // Give the owner permission to delete messages in their blog
-    await channel.permissionOverwrites.edit(member.id, {
-      ManageMessages: true
-    });
+    await openBlogChannel(channel, member);
 
     setUserBlog(member.id, channel.id, member.id);
     await channel.send(
@@ -263,50 +269,38 @@ async function handleAssign(message, args) {
     return message.reply('Usage: `.x blog assign @user #channel`');
   }
 
-  const existing = getBlogByChannel(channel.id);
-  let boosterId = existing?.booster_id || existing?.user_id || target.id;
-  const currentBooster = await message.guild.members.fetch(boosterId).catch(() => null);
-  // If the saved booster is gone or not boosting, a boosting assignee becomes the booster
-  if (!currentBooster?.premiumSince && target.premiumSince) {
-    boosterId = target.id;
-  }
+  const previous = getUserBlog(target.id);
+  const channelOwner = getBlogByChannel(channel.id);
 
-  const takenByUser = getUserBlog(target.id);
-  if (takenByUser && takenByUser.channel_id !== channel.id) {
-    removeUserBlog(target.id);
-  }
-
-  if (existing && existing.user_id !== target.id) {
-    removeUserBlog(existing.user_id);
-    // Keep the original booster's access. Only strip a previous command owner.
-    if (existing.user_id !== boosterId) {
-      await channel.permissionOverwrites.delete(existing.user_id).catch(() => {});
-    }
+  // One owner per channel. Don't stack users on a channel that already has someone else.
+  if (channelOwner && channelOwner.user_id !== target.id) {
+    return message.reply(
+      `That channel is already owned by <@${channelOwner.user_id}>. Unassign it first. One owner per blog.`
+    );
   }
 
   try {
-    await channel.permissionOverwrites.edit(target.id, {
-      ManageMessages: true
-    });
-    if (boosterId !== target.id) {
-      await channel.permissionOverwrites.edit(boosterId, {
-        ManageMessages: true
-      });
+    if (previous && previous.channel_id !== channel.id) {
+      const oldChannel = message.guild.channels.cache.get(previous.channel_id)
+        ?? await message.guild.channels.fetch(previous.channel_id).catch(() => null);
+      if (oldChannel) await closeBlogChannel(oldChannel, 'Reassigned');
+      removeUserBlog(target.id);
     }
-    setUserBlog(target.id, channel.id, boosterId);
 
-    const booster = await message.guild.members.fetch(boosterId).catch(() => null);
-    if (!booster?.premiumSince) {
-      await revokeBlogAccess(message.guild, boosterId, 'Boost ended');
+    await openBlogChannel(channel, target);
+    setUserBlog(target.id, channel.id, target.id);
+
+    if (!target.premiumSince) {
+      await closeBlogChannel(channel, 'Assigned user is not boosting');
       return message.reply(
-        `Linked ${channel} to ${target}. The original booster <@${boosterId}> is not boosting, so the blog is closed.`
+        `Assigned ${channel} to ${target}. Their previous blog was closed. They are not boosting, so the new one is closed too.`
       );
     }
 
     return message.reply(
-      boosterId === target.id
-        ? `Linked ${channel} to ${target}.`
-        : `Linked ${channel} to ${target}. Original booster <@${boosterId}> still controls whether it stays open.`
+      previous && previous.channel_id !== channel.id
+        ? `Assigned ${channel} to ${target}. Their previous blog was closed and this one is open.`
+        : `Assigned ${channel} to ${target}. It is open.`
     );
   } catch (err) {
     console.error('[BLOG ASSIGN ERROR]', err);
@@ -596,7 +590,7 @@ export default {
     if (isStaff(message.member)) {
       lines.push(
         '`.x blog close @user` — close a blog (same as boost ending)',
-        '`.x blog assign @user #channel` — link or reassign a channel',
+        '`.x blog assign @user #channel` — replace their blog with this channel',
         '`.x blog unassign @user` — unlink without deleting',
         '`.x blog list` — show all linked blogs',
         '`.x blog refresh` — resync every blog to category permissions'

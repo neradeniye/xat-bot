@@ -569,13 +569,19 @@ export function getBlogsByBooster(userId) {
 }
 
 export function setUserBlog(userId, channelId, boosterId = null) {
+  const booster = boosterId || userId;
+  // One channel belongs to one user. Drop any other row pointing at this channel.
+  db.prepare('DELETE FROM user_blogs WHERE channel_id = ? AND user_id != ?').run(channelId, userId);
+  // One user has one blog. Replacing the channel is the override.
+  db.prepare('DELETE FROM user_blogs WHERE user_id = ? AND channel_id != ?').run(userId, channelId);
   db.prepare(`
     INSERT INTO user_blogs (user_id, channel_id, created_at, booster_id)
     VALUES (?, ?, ?, ?)
     ON CONFLICT(user_id) DO UPDATE SET
       channel_id = excluded.channel_id,
-      booster_id = COALESCE(excluded.booster_id, user_blogs.booster_id)
-  `).run(userId, channelId, Date.now(), boosterId || userId);
+      booster_id = excluded.booster_id,
+      created_at = excluded.created_at
+  `).run(userId, channelId, Date.now(), booster);
 }
 
 export function removeUserBlog(userId) {
