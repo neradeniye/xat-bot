@@ -68,6 +68,21 @@ db.prepare(`
   );
 `).run();
 
+// Weekly contest tables
+db.prepare(`
+  CREATE TABLE IF NOT EXISTS weekly_hearts (
+    user_id TEXT PRIMARY KEY,
+    count INTEGER DEFAULT 0
+  );
+`).run();
+
+db.prepare(`
+  CREATE TABLE IF NOT EXISTS weekly_messages (
+    user_id TEXT PRIMARY KEY,
+    count INTEGER DEFAULT 0
+  );
+`).run();
+
 // Add this block in db.js, right after the other CREATE TABLE statements
 db.prepare(`
   CREATE TABLE IF NOT EXISTS gamble_cooldowns (
@@ -608,6 +623,48 @@ export function isSayBlacklisted(userId) {
 
 export function getSayBlacklist() {
   return db.prepare('SELECT user_id, added_by, added_at FROM say_blacklist ORDER BY added_at DESC').all();
+}
+
+// Weekly hearts (Most Popular)
+export function incrementWeeklyHearts(userId) {
+  db.prepare(`
+    INSERT INTO weekly_hearts (user_id, count)
+    VALUES (?, 1)
+    ON CONFLICT(user_id) DO UPDATE SET count = count + 1
+  `).run(userId);
+}
+
+export function getWeeklyHeartsLeaderboard() {
+  return db.prepare('SELECT user_id, count FROM weekly_hearts ORDER BY count DESC').all();
+}
+
+export function resetWeeklyHearts() {
+  db.prepare('DELETE FROM weekly_hearts').run();
+}
+
+export function removeWeeklyHearts(userId) {
+  db.prepare('DELETE FROM weekly_hearts WHERE user_id = ?').run(userId);
+}
+
+// Weekly messages (Most Active)
+export function incrementWeeklyMessages(userId) {
+  db.prepare(`
+    INSERT INTO weekly_messages (user_id, count)
+    VALUES (?, 1)
+    ON CONFLICT(user_id) DO UPDATE SET count = count + 1
+  `).run(userId);
+}
+
+export function getWeeklyMessagesLeaderboard() {
+  return db.prepare('SELECT user_id, count FROM weekly_messages ORDER BY count DESC').all();
+}
+
+export function resetWeeklyMessages() {
+  db.prepare('DELETE FROM weekly_messages').run();
+}
+
+export function removeWeeklyMessages(userId) {
+  db.prepare('DELETE FROM weekly_messages WHERE user_id = ?').run(userId);
 }
 
 export { db };

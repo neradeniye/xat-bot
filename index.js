@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import fs from 'fs';
-import { Client, GatewayIntentBits } from 'discord.js';
+import { Client, GatewayIntentBits, Partials } from 'discord.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
@@ -17,7 +17,15 @@ import {
   getUserCustomRole,
   removeUserCustomRole,
   getSecretMessage,
-  deleteSecretMessage
+  deleteSecretMessage,
+  incrementWeeklyHearts,
+  getWeeklyHeartsLeaderboard,
+  resetWeeklyHearts,
+  removeWeeklyHearts,
+  incrementWeeklyMessages,
+  getWeeklyMessagesLeaderboard,
+  resetWeeklyMessages,
+  removeWeeklyMessages
 } from './db.js';
 
 import { setupPokemonReactions } from './commands/poke.js';
@@ -38,6 +46,12 @@ let pokemonSpawnMessageThreshold = 50;
 
 const cooldowns = new Map();
 const EXCLUDED_ROLE_ID = '1385722392764092558';
+
+// Weekly contest constants
+const SELFIE_CHANNEL_ID = '1585580119555178536';
+const MOST_POPULAR_ROLE_ID = '1585580946806022184';
+const MOST_ACTIVE_ROLE_ID = '1585581399031808080';
+const LOBBY_CHANNEL_ID = '1530276633561268284'; // main/lootbox channel
 
 const config = JSON.parse(fs.readFileSync('./config.json', 'utf-8'));
 const { prefix } = config;
@@ -79,6 +93,13 @@ const client = new Client({
     GatewayIntentBits.MessageContent,
     GatewayIntentBits.GuildMembers,
     GatewayIntentBits.GuildMessageReactions
+  ],
+  partials: [
+    Partials.Message,
+    Partials.Channel,
+    Partials.Reaction,
+    Partials.User,
+    Partials.GuildMember
   ]
 });
 
@@ -196,6 +217,25 @@ client.once('ready', async () => {
 
   scheduleLootbox();
   schedulePokemonSpawn();
+
+  // ====================== WEEKLY CONTESTS RESET (Sunday midnight) ======================
+  function scheduleWeeklyReset() {
+    const now = new Date();
+    const nextSunday = new Date(now);
+    nextSunday.setDate(now.getDate() + ((7 - now.getDay()) % 7 || 7));
+    nextSunday.setHours(0, 0, 0, 0);
+    if (nextSunday <= now) nextSunday.setDate(nextSunday.getDate() + 7);
+    const delay = nextSunday.getTime() - now.getTime();
+
+    console.log(`[Weekly] Next reset scheduled in ${Math.round(delay / 1000 / 60)} minutes`);
+
+    setTimeout(() => {
+      runWeeklyReset();
+      setInterval(runWeeklyReset, 7 * 24 * 60 * 60 * 1000);
+    }, delay);
+  }
+
+  scheduleWeeklyReset();
 });
 
 // ==================== MESSAGE HANDLER ====================
@@ -203,6 +243,11 @@ client.on('messageCreate', async message => {
   if (message.author.bot) return;
 
   incrementMessageCount(message.author.id);
+
+  // Weekly Most Active — only lobby/lootbox channel
+  if (message.channel.id === LOBBY_CHANNEL_ID) {
+    incrementWeeklyMessages(message.author.id);
+  }
 
   // Track total messages for Pokémon spawn
   global.totalMessages = (global.totalMessages || 0) + 1;
@@ -224,6 +269,31 @@ client.on('messageCreate', async message => {
   if (command) {
     command.execute(message, args, client);
   }
+});
+
+// ==================== MOST POPULAR REACTION TRACKING ====================
+client.on('messageReactionAdd', async (reaction, user) => {
+  if (user.bot) return;
+
+  try {
+    if (reaction.partial) await reaction.fetch();
+    if (reaction.message.partial) await reaction.message.fetch();
+  } catch {
+    return;
+  }
+
+  if (reaction.message.channel.id !== SELFIE_CHANNEL_ID) return;
+  if (reaction.emoji.name !== '❤️') return;
+  if (reaction.message.author.id === user.id) return; // no self-reacts
+  if (reaction.message.attachments.size === 0) return; // only image posts
+
+  const guild = reaction.message.guild;
+  if (!guild) return;
+
+  const authorMember = await guild.members.fetch(reaction.message.author.id).catch(() => null);
+  if (!authorMember || !authorMember.premiumSince) return; // only current boosters
+
+  incrementWeeklyHearts(reaction.message.author.id);
 });
 
 // ==================== INTERACTION HANDLER (Slash + Buttons) ====================
@@ -336,10 +406,98 @@ client.on('guildMemberUpdate', async (oldMember, newMember) => {
       if (closed) {
         console.log(`[BLOG CLEANUP] Closed blog for ${newMember.user.tag}`);
       }
+
+      // Disqualify from Most Popular
+      removeWeeklyHearts(userId);
+      if (newMember.roles.cache.has(MOST_POPULAR_ROLE_ID)) {
+        await newMember.roles.remove(MOST_POPULAR_ROLE_ID).catch(() => {});
+        console.log(`[MOST POPULAR] Stripped role from ${newMember.user.tag} (stopped boosting)`);
+      }
     } catch (err) {
       console.error('[BOOSTER CLEANUP ERROR]', err);
     }
   }
 });
+
+// ==================== MEMBER LEAVE DISQUALIFICATION ====================
+client.on('guildMemberRemove', async (member) => {
+  const userId = member.id;
+  removeWeeklyHearts(userId);
+  removeWeeklyMessages(userId);
+  console.log(`[WEEKLY] Disqualified ${member.user?.tag || userId} (left server)`);
+});
+
+// ==================== WEEKLY RESET LOGIC ====================
+async function runWeeklyReset() {
+  const guild = client.guilds.cache.first();
+  if (!guild) return console.error('[Weekly] No guild found');
+
+  console.log('[Weekly] Running Sunday midnight reset...');
+
+  // ----- Most Active -----
+  await processContest({
+    guild,
+    roleId: MOST_ACTIVE_ROLE_ID,
+    leaderboard: getWeeklyMessagesLeaderboard(),
+    channelId: LOBBY_CHANNEL_ID,
+    title: 'Most Active',
+    unit: 'messages',
+    requireBooster: false
+  });
+  resetWeeklyMessages();
+
+  // ----- Most Popular -----
+  await processContest({
+    guild,
+    roleId: MOST_POPULAR_ROLE_ID,
+    leaderboard: getWeeklyHeartsLeaderboard(),
+    channelId: SELFIE_CHANNEL_ID,
+    title: 'Most Popular',
+    unit: '❤️',
+    requireBooster: true
+  });
+  resetWeeklyHearts();
+
+  console.log('[Weekly] Reset complete.');
+}
+
+async function processContest({ guild, roleId, leaderboard, channelId, title, unit, requireBooster }) {
+  // Always strip the role from current holders first
+  const role = guild.roles.cache.get(roleId);
+  if (role) {
+    for (const [, member] of role.members) {
+      await member.roles.remove(role).catch(() => {});
+    }
+  }
+
+  // Filter eligible users
+  const eligible = [];
+  for (const row of leaderboard) {
+    if (row.count <= 0) continue;
+    const member = await guild.members.fetch(row.user_id).catch(() => null);
+    if (!member) continue;
+    if (requireBooster && !member.premiumSince) continue;
+    eligible.push({ member, count: row.count });
+  }
+
+  const channel = guild.channels.cache.get(channelId);
+  if (!channel) return;
+
+  if (eligible.length === 0) {
+    await channel.send(`It's a tie for **${title}** this week (no eligible entries) — better luck next time!`);
+    return;
+  }
+
+  const maxCount = Math.max(...eligible.map(e => e.count));
+  const winners = eligible.filter(e => e.count === maxCount);
+
+  if (winners.length === 1) {
+    const winner = winners[0];
+    await winner.member.roles.add(roleId).catch(() => {});
+    await channel.send(`🎉 ${winner.member} is the **${title}** this week with **${winner.count}** ${unit}!`);
+  } else {
+    await channel.send(`It's a tie for **${title}** this week — better luck next time!`);
+  }
+}
 
 client.login(token);
